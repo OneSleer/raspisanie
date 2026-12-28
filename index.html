@@ -57,6 +57,8 @@ button:disabled { opacity: .55; cursor: default; }
 .tab[aria-selected="true"] { background: var(--accent); border-color: var(--accent); color: var(--on); }
 .lrow { display: grid; grid-template-columns: 22px 46px 1fr 78px; gap: 8px; align-items: center; margin: 7px 0; }
 .lrow .t { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+.dbells { border: 1px dashed var(--line); border-radius: 12px; padding: 10px 12px; margin: 0 0 12px; background: var(--field); }
+.dbells p { margin: 0 0 4px; }
 code { background: var(--field); border: 1px solid var(--line); border-radius: 6px; padding: 1px 6px; font-size: 13px; word-break: break-all; }
 ol { padding-left: 20px; margin: 8px 0; }
 ol li { margin: 4px 0; }
@@ -119,6 +121,7 @@ ol li { margin: 4px 0; }
   <section class="card">
     <h2>Уроки</h2>
     <div class="tabs" id="tabs" role="tablist"></div>
+    <div id="dayBells"></div>
     <div id="lessons"></div>
   </section>
 
@@ -150,7 +153,7 @@ ol li { margin: 4px 0; }
   var DAYKEY = { 'пн': 1, 'вт': 2, 'ср': 3, 'чт': 4, 'пт': 5, 'сб': 6 };
   var CFG_KEY = 'schedule-editor.cfg';
 
-  var state = { bells: [], days: {} };
+  var state = { bells: [], days: {}, dayBells: {} };
   var cfg = { repo: '', path: 'schedule.txt', branch: 'main', token: '' };
   var sha = null, dirty = false, day = 1, busy = false;
 
@@ -175,17 +178,45 @@ ol li { margin: 4px 0; }
   }
 
   function syncDays() {
+    var n = maxSlots();
     for (var k = 1; k <= 6; k++) {
       if (!state.days[k]) state.days[k] = [];
-      while (state.days[k].length < state.bells.length) state.days[k].push(['', '']);
+      while (state.days[k].length < n) state.days[k].push(['', '']);
     }
   }
 
+  function maxSlots() {
+    var n = state.bells.length, k;
+    for (k = 1; k <= 6; k++) {
+      var db = state.dayBells && state.dayBells[k];
+      if (db && db.length > n) n = db.length;
+    }
+    return n;
+  }
+
+  function dayBells(k) {
+    var db = state.dayBells && state.dayBells[k];
+    return db && db.length ? db : state.bells;
+  }
+
   function parseText(text) {
-    var bellMap = {}, lessons = { 1: {}, 2: {}, 3: {}, 4: {}, 5: {}, 6: {} }, d = 0, maxSlot = 0;
+    var bellMap = {}, lessons = { 1: {}, 2: {}, 3: {}, 4: {}, 5: {}, 6: {} }, dayBellMap = {}, d = 0, maxSlot = 0;
     String(text || '').replace(/^﻿/, '').split(/\r?\n/).forEach(function (raw) {
       var line = raw.trim();
-      if (!line || line.charAt(0) === '#') return;
+      if (!line) return;
+      var bm = /^#\s*Звонки\s+(пн|вт|ср|чт|пт|сб)\s*:\s*(.+)$/i.exec(line);
+      if (bm) {
+        var bd = DAYKEY[bm[1].toLowerCase()];
+        if (!bd) return;
+        var arr = dayBellMap[bd] || (dayBellMap[bd] = []);
+        var re = /(\d+)\s+(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})/g, im;
+        while ((im = re.exec(bm[2]))) {
+          arr[+im[1] - 1] = [pad(+im[2]) + ':' + im[3], pad(+im[4]) + ':' + im[5]];
+          if (+im[1] > maxSlot) maxSlot = +im[1];
+        }
+        return;
+      }
+      if (line.charAt(0) === '#') return;
       var key = line.toLowerCase().replace(/:+$/, '');
       if (DAYKEY.hasOwnProperty(key)) { d = DAYKEY[key]; return; }
       var m;
@@ -204,18 +235,34 @@ ol li { margin: 4px 0; }
         }
       }
     });
-    var bells = [], days = {}, i, k;
-    for (i = 1; i <= maxSlot; i++) bells.push(bellMap[i] || ['', '']);
+    var bells = [], days = {}, dayBells = {}, i, k, maxBell = 0;
+    for (i in bellMap) if (+i > maxBell) maxBell = +i;
+    for (i = 1; i <= maxBell; i++) bells.push(bellMap[i] || ['', '']);
     for (k = 1; k <= 6; k++) {
       days[k] = [];
       for (i = 1; i <= maxSlot; i++) days[k].push(lessons[k][i] || ['', '']);
     }
-    return { bells: bells, days: days };
+    for (k in dayBellMap) {
+      var src = dayBellMap[k], arr = [], last = 0;
+      for (i = 0; i < src.length; i++) if (src[i]) last = i + 1;
+      for (i = 0; i < last; i++) arr.push(src[i] || ['', '']);
+      if (arr.length) dayBells[k] = arr;
+    }
+    return { bells: bells, days: days, dayBells: dayBells };
   }
 
   function toText() {
     var out = ['# Время звонков: номер начало-конец'];
     state.bells.forEach(function (b, i) { if (b[0] && b[1]) out.push((i + 1) + ' ' + b[0] + '-' + b[1]); });
+    var ov = [];
+    for (var dk = 1; dk <= 6; dk++) {
+      var db = state.dayBells && state.dayBells[dk];
+      if (!db || !db.length) continue;
+      var items = [];
+      db.forEach(function (b, i) { if (b && b[0] && b[1]) items.push((i + 1) + ' ' + b[0] + '-' + b[1]); });
+      if (items.length) ov.push('# Звонки ' + DAYS[dk - 1] + ': ' + items.join('; '));
+    }
+    if (ov.length) { out.push(''); ov.forEach(function (l) { out.push(l); }); }
     out.push('');
     out.push('# Уроки по дням: номер предмет | кабинет');
     for (var k = 1; k <= 6; k++) {
@@ -238,10 +285,19 @@ ol li { margin: 4px 0; }
       else if (e <= s) problems.push('Звонок ' + (i + 1) + ': конец урока должен быть позже начала.');
     });
     for (k = 1; k <= 6; k++) {
+      var db = state.dayBells && state.dayBells[k];
+      if (db) db.forEach(function (b, i) {
+        if (!b || (!b[0] && !b[1])) return;
+        var s = toMin(b[0]), e = toMin(b[1]);
+        if (s < 0 || e < 0) problems.push(DAYS[k - 1] + ', звонок ' + (i + 1) + ': заполните время начала и конца.');
+        else if (e <= s) problems.push(DAYS[k - 1] + ', звонок ' + (i + 1) + ': конец урока должен быть позже начала.');
+      });
+    }
+    for (k = 1; k <= 6; k++) {
       (state.days[k] || []).forEach(function (r, i) {
         if (!r[0].trim()) return;
         total++;
-        var b = state.bells[i];
+        var b = dayBells(k)[i];
         if (!b || toMin(b[0]) < 0 || toMin(b[1]) < 0) problems.push(DAYS[k - 1] + ', урок ' + (i + 1) + ': нет времени звонка.');
       });
     }
@@ -268,14 +324,37 @@ ol li { margin: 4px 0; }
     $('tabs').innerHTML = h;
   }
 
-  function renderDay() {
+  function renderDayBells() {
+    var db = state.dayBells && state.dayBells[day];
     var h = '';
-    state.bells.forEach(function (b, i) {
+    if (db && db.length) {
+      h += '<div class="dbells"><p class="muted small"><b>Свои звонки для ' + DAYS[day - 1] + '.</b> В остальные дни — общие звонки.</p>';
+      db.forEach(function (b, i) {
+        h += '<div class="brow"><span class="n">' + (i + 1) + '</span>' +
+          '<input type="time" data-di="' + i + '" data-dk="0" value="' + esc(b[0]) + '" aria-label="Начало урока ' + (i + 1) + '">' +
+          '<span class="dash">–</span>' +
+          '<input type="time" data-di="' + i + '" data-dk="1" value="' + esc(b[1]) + '" aria-label="Конец урока ' + (i + 1) + '"></div>';
+      });
+      h += '<div class="row"><button type="button" id="addDayBell">+ Добавить звонок</button><button type="button" id="delDayBell">Убрать последний</button>' +
+        '<button type="button" id="delDayBells">Убрать свои звонки (вернуть общие)</button></div></div>';
+    } else {
+      h += '<div class="row" style="margin-bottom:10px"><button type="button" id="setDayBells">Свои звонки для ' + DAYS[day - 1] + '</button>' +
+        '<span class="muted small">Если в этот день звонки другие, чем во всей неделе.</span></div>';
+    }
+    $('dayBells').innerHTML = h;
+  }
+
+  function renderDay() {
+    renderDayBells();
+    var bells = dayBells(day), h = '';
+    var n = maxSlots();
+    for (var i = 0; i < n; i++) {
+      var b = bells[i] || ['', ''];
       var r = (state.days[day] && state.days[day][i]) || ['', ''];
       h += '<div class="lrow"><span class="n">' + (i + 1) + '</span><span class="t">' + esc(b[0]) + '</span>' +
         '<input data-i="' + i + '" data-k="0" value="' + esc(r[0]) + '" placeholder="Предмет" aria-label="Предмет, урок ' + (i + 1) + '">' +
         '<input data-i="' + i + '" data-k="1" value="' + esc(r[1]) + '" placeholder="Каб." aria-label="Кабинет, урок ' + (i + 1) + '"></div>';
-    });
+    }
     $('lessons').innerHTML = h || '<p class="muted">Сначала задайте время звонков.</p>';
   }
 
@@ -392,6 +471,7 @@ ol li { margin: 4px 0; }
     if (!state.bells.length) {
       state.bells = []; for (var i = 0; i < 7; i++) state.bells.push([fmt(495 + i * 50), fmt(535 + i * 50)]);
       state.days = emptyDays(7);
+      state.dayBells = {};
     }
     syncDays();
     renderAll();
@@ -447,7 +527,46 @@ ol li { margin: 4px 0; }
     state.bells[+i][+t.getAttribute('data-k')] = t.value;
     markDirty();
     var spans = $('lessons').querySelectorAll('.lrow .t');
-    if (spans[+i] && t.getAttribute('data-k') === '0') spans[+i].textContent = t.value;
+    if (!state.dayBells[day] && spans[+i] && t.getAttribute('data-k') === '0') spans[+i].textContent = t.value;
+  });
+
+  $('dayBells').addEventListener('input', function (e) {
+    var t = e.target, i = t.getAttribute('data-di');
+    if (i === null) return;
+    var db = state.dayBells[day];
+    if (!db || !db[+i]) return;
+    db[+i][+t.getAttribute('data-dk')] = t.value;
+    markDirty();
+    if (t.getAttribute('data-dk') === '0') {
+      var spans = $('lessons').querySelectorAll('.lrow .t');
+      if (spans[+i]) spans[+i].textContent = t.value;
+    }
+  });
+
+  $('dayBells').addEventListener('click', function (e) {
+    var b = e.target.closest('button');
+    if (!b) return;
+    if (b.id === 'setDayBells') {
+      state.dayBells[day] = state.bells.map(function (x) { return [x[0], x[1]]; });
+      syncDays(); renderAll(); markDirty();
+    } else if (b.id === 'delDayBells') {
+      delete state.dayBells[day];
+      syncDays(); renderAll(); markDirty();
+    } else if (b.id === 'addDayBell') {
+      var db = state.dayBells[day];
+      if (!db) return;
+      var last = db[db.length - 1];
+      var s = last && toMin(last[1]) >= 0 ? toMin(last[1]) + 5 : 495;
+      db.push([fmt(Math.min(s, 1380)), fmt(Math.min(s + 40, 1439))]);
+      syncDays(); renderAll(); markDirty();
+    } else if (b.id === 'delDayBell') {
+      var db2 = state.dayBells[day];
+      if (!db2 || db2.length <= 1) return;
+      var n = db2.length;
+      var r = state.days[day] && state.days[day][n - 1];
+      if (r && r[0].trim()) { setStatus('На звонке ' + n + ' есть урок (' + DAYS[day - 1] + '). Сначала очистите его.', 'err'); return; }
+      db2.pop(); syncDays(); renderAll(); markDirty();
+    }
   });
 
   $('lessons').addEventListener('input', function (e) {
@@ -487,7 +606,6 @@ ol li { margin: 4px 0; }
       if (r && r[0].trim()) { setStatus('На звонке ' + n + ' есть уроки (' + DAYS[k - 1] + '). Сначала очистите их.', 'err'); return; }
     }
     state.bells.pop();
-    for (k = 1; k <= 6; k++) state.days[k].length = state.bells.length;
     renderAll(); markDirty();
   });
 
@@ -539,7 +657,7 @@ ol li { margin: 4px 0; }
   loadCfg();
   fillCfgFields();
   $('conn').open = !(cfg.repo && cfg.token);
-  state.bells = []; state.days = emptyDays(0);
+  state.bells = []; state.days = emptyDays(0); state.dayBells = {};
   loadInitial();
 
   window.__editor = { toText: toText, parseText: parseText, get state() { return state; } };
